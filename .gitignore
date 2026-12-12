@@ -1,0 +1,24 @@
+# Project local instruction & secrets (NEVER commit)
+GEMINI.md
+local.properties
+keystore/
+keystore.properties
+*.jks
+*.keystore
+
+# Gradle & Android build outputs
+.gradle/
+build/
+app/build/
+captures/
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# IDE / Editor metadata
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
