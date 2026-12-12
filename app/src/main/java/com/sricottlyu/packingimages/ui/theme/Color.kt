@@ -1,0 +1,43 @@
+package com.sricottlyu.packingimages.ui.theme
+
+import androidx.compose.ui.graphics.Color
+
+// 浅色主题：温和纸面灰白底色 + 沉静钴蓝主色
+val LightBackground = Color(0xFFF6F7FA)
+val LightSurface = Color(0xFFFFFFFF)
+val LightSurfaceVariant = Color(0xFFEEF1F6)
+val LightOutline = Color(0xFFD7DCE6)
+val LightPrimary = Color(0xFF234EB0)
+val LightOnPrimary = Color(0xFFFFFFFF)
+val LightPrimaryContainer = Color(0xFFDDE6FF)
+val LightOnPrimaryContainer = Color(0xFF0A235C)
+val LightSecondary = Color(0xFF4C5B75)
+val LightOnSecondary = Color(0xFFFFFFFF)
+val LightSecondaryContainer = Color(0xFFE1E6F2)
+val LightOnSecondaryContainer = Color(0xFF1A2538)
+val LightOnBackground = Color(0xFF141821)
+val LightOnSurface = Color(0xFF141821)
+val LightOnSurfaceVariant = Color(0xFF566073)
+val LightError = Color(0xFFC63737)
+val LightErrorContainer = Color(0xFFFFE7E7)
+val LightOnErrorContainer = Color(0xFF5C0F0F)
+
+// 深色主题：护眼低眩光暗石板色
+val DarkBackground = Color(0xFF0E1218)
+val DarkSurface = Color(0xFF171D27)
+val DarkSurfaceVariant = Color(0xFF222A38)
+val DarkOutline = Color(0xFF323D52)
+val DarkPrimary = Color(0xFF93B8FF)
+val DarkOnPrimary = Color(0xFF07235A)
+val DarkPrimaryContainer = Color(0xFF1A3A7E)
+val DarkOnPrimaryContainer = Color(0xFFDDE6FF)
+val DarkSecondary = Color(0xFFB6C4DE)
+val DarkOnSecondary = Color(0xFF202C40)
+val DarkSecondaryContainer = Color(0xFF2E3B52)
+val DarkOnSecondaryContainer = Color(0xFFDCE4F5)
+val DarkOnBackground = Color(0xFFE8ECF4)
+val DarkOnSurface = Color(0xFFE8ECF4)
+val DarkOnSurfaceVariant = Color(0xFFA2AEC2)
+val DarkError = Color(0xFFFF8A8A)
+val DarkErrorContainer = Color(0xFF5C1919)
+val DarkOnErrorContainer = Color(0xFFFFDAD6)
