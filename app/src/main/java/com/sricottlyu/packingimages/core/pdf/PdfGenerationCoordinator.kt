@@ -56,7 +56,8 @@ class PdfGenerationCoordinator(
             sanitizedStem = sanitizedStem,
             overwriteSessionFile = overwriteSessionFile
         )
-        val tempFile = File(outputDirectory, "${targetFile.name}.${UUID.randomUUID()}.tmp")
+        // 采用固定短长度临时文件名，避免 80 字中文文件名附加后缀后超出 Android 文件系统 255 字节上限
+        val tempFile = File(outputDirectory, ".packing_${UUID.randomUUID()}.tmp")
 
         try {
             FileOutputStream(tempFile).use { fos ->

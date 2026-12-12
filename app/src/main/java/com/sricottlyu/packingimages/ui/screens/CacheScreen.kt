@@ -243,6 +243,9 @@ fun CacheScreen(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
+                    .let { base ->
+                        if (selectedPaths.isEmpty()) base.navigationBarsPadding() else base
+                    }
             ) {
                 items(
                     items = cachedFiles,

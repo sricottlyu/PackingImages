@@ -17,6 +17,23 @@ import com.sricottlyu.packingimages.model.SelectedPhotoItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.io.InputStream
+
+/**
+ * 安全打开必须存在的输入流并执行读取逻辑。
+ * 注意：`BitmapFactory.decodeStream(..., inJustDecodeBounds = true)` 正常读取宽高后固定返回 `null`，
+ * 因此必须仅在 `openStream()` 本身为 `null` 时抛异常，而不能对 `use { ... }` 的返回值做判空。
+ */
+internal object StreamDecodeHelper {
+    inline fun <T> useRequiredStream(
+        openStream: () -> InputStream?,
+        missingStreamMessage: String,
+        block: (InputStream) -> T
+    ): T {
+        val stream = openStream() ?: throw IllegalStateException(missingStreamMessage)
+        return stream.use(block)
+    }
+}
 
 /**
  * Android 平台单页图像解码、EXIF 摆正、旋转缩放与基线 JPEG 编码实现。
@@ -40,22 +57,28 @@ class AndroidPageImageSource(
         val resolver = appContext.contentResolver
 
         // 1. 读取 EXIF 方向信息
-        val exifOrientation = resolver.openInputStream(uri)?.use { input ->
+        val exifOrientation = StreamDecodeHelper.useRequiredStream(
+            openStream = { resolver.openInputStream(uri) },
+            missingStreamMessage = "无法打开图片，可能已被移动、删除或读取授权已过期"
+        ) { input ->
             runCatching {
                 ExifInterface(input).getAttributeInt(
                     ExifInterface.TAG_ORIENTATION,
                     ExifInterface.ORIENTATION_NORMAL
                 )
             }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
-        } ?: throw IllegalStateException("无法打开图片，可能已被移动、删除或读取授权已过期")
+        }
 
-        // 2. 仅读取原始图像宽高与 MIME 类型（不分配像素内存）
+        // 2. 仅读取原始图像宽高与 MIME 类型（不分配像素内存；decodeStream 在此模式下正常返回 null）
         val boundsOptions = BitmapFactory.Options().apply {
             inJustDecodeBounds = true
         }
-        resolver.openInputStream(uri)?.use { input ->
+        StreamDecodeHelper.useRequiredStream(
+            openStream = { resolver.openInputStream(uri) },
+            missingStreamMessage = "无法读取图片尺寸信息"
+        ) { input ->
             BitmapFactory.decodeStream(input, null, boundsOptions)
-        } ?: throw IllegalStateException("无法读取图片尺寸信息")
+        }
 
         val rawWidth = boundsOptions.outWidth
         val rawHeight = boundsOptions.outHeight

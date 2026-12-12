@@ -118,7 +118,8 @@ fun EditorScreen(
     modifier: Modifier = Modifier
 ) {
     var showClearConfirmDialog by remember { mutableStateOf(false) }
-    var previewPhotoIndex by remember { mutableIntStateOf(-1) }
+    var isLightboxOpen by remember { mutableStateOf(false) }
+    var lightboxInitialIndex by remember { mutableIntStateOf(0) }
 
     if (showClearConfirmDialog) {
         AlertDialog(
@@ -143,11 +144,11 @@ fun EditorScreen(
         )
     }
 
-    if (previewPhotoIndex in photos.indices) {
+    if (isLightboxOpen && photos.isNotEmpty()) {
         PhotoLightboxDialog(
             photos = photos,
-            initialIndex = previewPhotoIndex,
-            onDismiss = { previewPhotoIndex = -1 },
+            initialIndex = lightboxInitialIndex,
+            onDismiss = { isLightboxOpen = false },
             onRotateCounterClockwise = onRotateCounterClockwise,
             onRotateClockwise = onRotateClockwise,
             onDeletePhoto = onRemovePhoto
@@ -284,7 +285,8 @@ fun EditorScreen(
                             scaleFactor = dragScale,
                             onPreviewClick = {
                                 if (!isGenerating) {
-                                    previewPhotoIndex = index
+                                    lightboxInitialIndex = index
+                                    isLightboxOpen = true
                                 }
                             },
                             onRotateClick = { onRotateClockwise(item.id) },

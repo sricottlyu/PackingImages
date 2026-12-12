@@ -17,6 +17,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
@@ -87,7 +89,10 @@ private fun PackingImagesApp(viewModel: MainViewModel) {
             PdfSystemActions.savePdfToDownloads(context, file)
                 .onSuccess { savedPath ->
                     if (isActiveResult) {
-                        viewModel.markActiveResultSavedToDownloads(savedPath)
+                        viewModel.markActiveResultSavedToDownloads(
+                            expectedFilePath = file.absolutePath,
+                            savedDisplayPath = savedPath
+                        )
                     } else {
                         viewModel.postUserMessage("已保存至 $savedPath")
                     }
@@ -166,7 +171,14 @@ private fun PackingImagesApp(viewModel: MainViewModel) {
     }
 
     Scaffold(
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+        snackbarHost = {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .navigationBarsPadding()
+                    .imePadding()
+            )
+        },
         contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0)
     ) { innerPadding ->
         Box(

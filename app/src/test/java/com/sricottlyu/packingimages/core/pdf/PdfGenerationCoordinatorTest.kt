@@ -116,4 +116,31 @@ class PdfGenerationCoordinatorTest {
         assertArrayEquals(originalBytes, existingFile.readBytes())
         assertTrue(pdfDir.listFiles()!!.none { it.name.endsWith(".tmp") })
     }
+
+    @Test
+    fun keepsTempFilenameUnderAndroid255Utf8ByteLimitFor80CharChineseStem() = runTest {
+        val pdfDir = tempFolder.newFolder("pdfs_long_cjk")
+        val maxChineseStem = "测".repeat(80)
+        var observedMaxTmpUtf8Bytes = 0
+
+        val coordinator = PdfGenerationCoordinator { _, _ ->
+            val tmpFiles = pdfDir.listFiles()!!.filter { it.name.endsWith(".tmp") }
+            assertEquals(1, tmpFiles.size)
+            observedMaxTmpUtf8Bytes = tmpFiles.first().name.toByteArray(StandardCharsets.UTF_8).size
+            EncodedPageJpeg(sampleJpeg(3), widthPx = 1200, heightPx = 1600)
+        }
+
+        val result = coordinator.generate(
+            outputDirectory = pdfDir,
+            rawFilename = maxChineseStem,
+            fallbackStem = "Packing_Default",
+            items = listOf(SelectedPhotoItem("1", "content://img/1", 0)),
+            preset = QualityPreset.STANDARD,
+            overwriteSessionFile = null,
+            onProgress = {}
+        )
+
+        assertTrue("临时文件名 UTF-8 字节数超限: $observedMaxTmpUtf8Bytes", observedMaxTmpUtf8Bytes in 1..255)
+        assertTrue(java.io.File(result.filePath).exists())
+    }
 }

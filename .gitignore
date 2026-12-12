@@ -8,6 +8,7 @@ keystore.properties
 
 # Gradle & Android build outputs
 .gradle/
+.kotlin/
 build/
 app/build/
 captures/

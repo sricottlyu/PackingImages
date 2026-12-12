@@ -319,6 +319,7 @@ class MainViewModel(
             _uiState.update {
                 it.copy(
                     isGenerating = true,
+                    isSavingToDownloads = false,
                     generationProgress = GenerationProgress(0, snapshot.photos.size),
                     lastRemovedPhoto = null,
                     userMessage = null
@@ -417,13 +418,23 @@ class MainViewModel(
                 filenameInput = freshFilename,
                 activeResult = null,
                 activeResultFileExists = false,
+                isSavingToDownloads = false,
                 lastRemovedPhoto = null
             )
         }
     }
 
-    fun markActiveResultSavedToDownloads(savedDisplayPath: String) {
-        val currentResult = _uiState.value.activeResult ?: return
+    fun markActiveResultSavedToDownloads(expectedFilePath: String, savedDisplayPath: String) {
+        val currentResult = _uiState.value.activeResult
+        if (currentResult == null || currentResult.filePath != expectedFilePath) {
+            _uiState.update {
+                it.copy(
+                    isSavingToDownloads = false,
+                    userMessage = "已保存至 $savedDisplayPath"
+                )
+            }
+            return
+        }
         val updated = currentResult.copy(savedDownloadsName = savedDisplayPath)
         persistResult(updated)
         _uiState.update {

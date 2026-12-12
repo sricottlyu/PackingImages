@@ -176,4 +176,29 @@ class MainViewModelTest {
         assertTrue(vm.uiState.value.activeResultFileExists)
         assertEquals("线性代数.pdf", vm.uiState.value.activeResult?.fileName)
     }
+
+    @Test
+    fun clearsIsSavingToDownloadsOnStartNewTaskAndLateSaveCallback() = runTest {
+        val pdfDir = tempFolder.newFolder("pdfs_save_race")
+        val vm = createViewModel(pdfDir = pdfDir)
+
+        vm.appendPhotoUris(listOf("content://img/1"))
+        vm.generatePdf()
+        val firstFilePath = vm.uiState.value.activeResult!!.filePath
+
+        // 模拟点击保存到 Download 后尚未完成时用户立刻点击“开始新任务”
+        vm.setSavingToDownloads(true)
+        assertTrue(vm.uiState.value.isSavingToDownloads)
+
+        vm.startNewTask()
+        assertFalse(vm.uiState.value.isSavingToDownloads)
+
+        // 即使旧任务的异步保存回调晚到，也不得污染新任务状态或卡死保存按钮
+        vm.setSavingToDownloads(true)
+        vm.markActiveResultSavedToDownloads(
+            expectedFilePath = firstFilePath,
+            savedDisplayPath = "Download/PackingImages/old.pdf"
+        )
+        assertFalse(vm.uiState.value.isSavingToDownloads)
+    }
 }
