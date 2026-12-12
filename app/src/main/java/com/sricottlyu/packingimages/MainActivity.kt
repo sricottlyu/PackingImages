@@ -12,6 +12,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -28,9 +30,11 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -42,6 +46,7 @@ import com.sricottlyu.packingimages.ui.MainViewModel
 import com.sricottlyu.packingimages.ui.components.rememberOrderedPhotoPickerLauncher
 import com.sricottlyu.packingimages.ui.screens.CacheScreen
 import com.sricottlyu.packingimages.ui.screens.EditorScreen
+import com.sricottlyu.packingimages.ui.screens.PhotoLightboxOverlay
 import com.sricottlyu.packingimages.ui.screens.ResultScreen
 import com.sricottlyu.packingimages.ui.theme.PackingImagesTheme
 import kotlinx.coroutines.launch
@@ -80,6 +85,16 @@ private fun PackingImagesApp(viewModel: MainViewModel) {
 
     // 记录在 Android 8~9 上等待运行时存储权限回调后再继续执行的待保存文件
     var pendingSaveRequest by remember { mutableStateOf<Pair<File, Boolean>?>(null) }
+
+    // 顶层全屏大图预览状态（直接挂载于主窗口根容器，保证与主界面一致的 Edge-to-Edge 安全边距）
+    var isLightboxOpen by rememberSaveable { mutableStateOf(false) }
+    var lightboxInitialIndex by rememberSaveable { mutableIntStateOf(0) }
+
+    LaunchedEffect(uiState.photos.isEmpty(), uiState.currentScreen) {
+        if (uiState.photos.isEmpty() || uiState.currentScreen != AppScreen.EDITOR) {
+            isLightboxOpen = false
+        }
+    }
 
     fun executeSave(file: File, isActiveResult: Boolean) {
         if (isActiveResult) {
@@ -170,90 +185,112 @@ private fun PackingImagesApp(viewModel: MainViewModel) {
         }
     }
 
-    Scaffold(
-        snackbarHost = {
-            SnackbarHost(
-                hostState = snackbarHostState,
+    Box(modifier = Modifier.fillMaxSize()) {
+        Scaffold(
+            snackbarHost = {
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier
+                        .navigationBarsPadding()
+                        .imePadding()
+                )
+            },
+            contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0)
+        ) { innerPadding ->
+            Box(
                 modifier = Modifier
-                    .navigationBarsPadding()
-                    .imePadding()
-            )
-        },
-        contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0)
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-        ) {
-            AnimatedContent(
-                targetState = uiState.currentScreen,
-                transitionSpec = { fadeIn() togetherWith fadeOut() },
-                label = "main_screen_transition"
-            ) { screen ->
-                when (screen) {
-                    AppScreen.EDITOR -> {
-                        EditorScreen(
-                            photos = uiState.photos,
-                            filenameInput = uiState.filenameInput,
-                            qualityPreset = uiState.qualityPreset,
-                            isGenerating = uiState.isGenerating,
-                            generationProgress = uiState.generationProgress,
-                            cachedCount = uiState.cachedFiles.size,
-                            onPickPhotos = launchPhotoPicker,
-                            onRotateClockwise = viewModel::rotatePhotoClockwise,
-                            onRotateCounterClockwise = viewModel::rotatePhotoCounterClockwise,
-                            onMovePhoto = viewModel::movePhoto,
-                            onRemovePhoto = viewModel::removePhoto,
-                            onClearAll = viewModel::clearAllPhotos,
-                            onFilenameChange = viewModel::updateFilenameInput,
-                            onSelectQuality = viewModel::selectQualityPreset,
-                            onGeneratePdf = viewModel::generatePdf,
-                            onCancelGenerate = viewModel::cancelPdfGeneration,
-                            onOpenCache = viewModel::openCacheScreen
-                        )
-                    }
-
-                    AppScreen.RESULT -> {
-                        val activeResult = uiState.activeResult
-                        if (activeResult != null) {
-                            ResultScreen(
-                                result = activeResult,
-                                fileExists = uiState.activeResultFileExists,
-                                isSavingToDownloads = uiState.isSavingToDownloads,
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                AnimatedContent(
+                    targetState = uiState.currentScreen,
+                    transitionSpec = { fadeIn() togetherWith fadeOut() },
+                    label = "main_screen_transition"
+                ) { screen ->
+                    when (screen) {
+                        AppScreen.EDITOR -> {
+                            EditorScreen(
+                                photos = uiState.photos,
+                                filenameInput = uiState.filenameInput,
+                                qualityPreset = uiState.qualityPreset,
+                                isGenerating = uiState.isGenerating,
+                                generationProgress = uiState.generationProgress,
                                 cachedCount = uiState.cachedFiles.size,
-                                onSharePdf = { requestSharePdf(File(activeResult.filePath)) },
-                                onSaveToDownloads = {
-                                    requestSavePdf(File(activeResult.filePath), isActiveResult = true)
+                                onPickPhotos = launchPhotoPicker,
+                                onOpenPhotoPreview = { index ->
+                                    lightboxInitialIndex = index
+                                    isLightboxOpen = true
                                 },
-                                onReturnToEditor = viewModel::returnToEditor,
-                                onStartNewTask = viewModel::startNewTask,
+                                onRotateClockwise = viewModel::rotatePhotoClockwise,
+                                onMovePhoto = viewModel::movePhoto,
+                                onRemovePhoto = viewModel::removePhoto,
+                                onClearAll = viewModel::clearAllPhotos,
+                                onFilenameChange = viewModel::updateFilenameInput,
+                                onSelectQuality = viewModel::selectQualityPreset,
+                                onGeneratePdf = viewModel::generatePdf,
+                                onCancelGenerate = viewModel::cancelPdfGeneration,
                                 onOpenCache = viewModel::openCacheScreen
                             )
-                        } else {
-                            LaunchedEffect(Unit) { viewModel.returnToEditor() }
                         }
-                    }
 
-                    AppScreen.CACHE -> {
-                        CacheScreen(
-                            cachedFiles = uiState.cachedFiles,
-                            totalCacheBytes = uiState.totalCacheBytes,
-                            selectedPaths = uiState.selectedCachePaths,
-                            autoClean7Days = uiState.autoClean7Days,
-                            onBack = viewModel::navigateBackFromCache,
-                            onToggleSelectItem = viewModel::toggleCacheItemSelection,
-                            onToggleSelectAll = viewModel::toggleSelectAllCache,
-                            onDeleteSelected = viewModel::deleteSelectedCacheFiles,
-                            onToggleAutoClean7Days = viewModel::setAutoClean7Days,
-                            onShareItem = { item -> requestSharePdf(File(item.path)) },
-                            onSaveItem = { item ->
-                                requestSavePdf(File(item.path), isActiveResult = false)
+                        AppScreen.RESULT -> {
+                            val activeResult = uiState.activeResult
+                            if (activeResult != null) {
+                                ResultScreen(
+                                    result = activeResult,
+                                    fileExists = uiState.activeResultFileExists,
+                                    isSavingToDownloads = uiState.isSavingToDownloads,
+                                    cachedCount = uiState.cachedFiles.size,
+                                    onSharePdf = { requestSharePdf(File(activeResult.filePath)) },
+                                    onSaveToDownloads = {
+                                        requestSavePdf(File(activeResult.filePath), isActiveResult = true)
+                                    },
+                                    onReturnToEditor = viewModel::returnToEditor,
+                                    onStartNewTask = viewModel::startNewTask,
+                                    onOpenCache = viewModel::openCacheScreen
+                                )
+                            } else {
+                                LaunchedEffect(Unit) { viewModel.returnToEditor() }
                             }
-                        )
+                        }
+
+                        AppScreen.CACHE -> {
+                            CacheScreen(
+                                cachedFiles = uiState.cachedFiles,
+                                totalCacheBytes = uiState.totalCacheBytes,
+                                selectedPaths = uiState.selectedCachePaths,
+                                autoClean7Days = uiState.autoClean7Days,
+                                onBack = viewModel::navigateBackFromCache,
+                                onToggleSelectItem = viewModel::toggleCacheItemSelection,
+                                onToggleSelectAll = viewModel::toggleSelectAllCache,
+                                onDeleteSelected = viewModel::deleteSelectedCacheFiles,
+                                onToggleAutoClean7Days = viewModel::setAutoClean7Days,
+                                onShareItem = { item -> requestSharePdf(File(item.path)) },
+                                onSaveItem = { item ->
+                                    requestSavePdf(File(item.path), isActiveResult = false)
+                                }
+                            )
+                        }
                     }
                 }
             }
+        }
+
+        AnimatedVisibility(
+            visible = isLightboxOpen &&
+                uiState.currentScreen == AppScreen.EDITOR &&
+                uiState.photos.isNotEmpty(),
+            enter = fadeIn(animationSpec = tween(180)),
+            exit = fadeOut(animationSpec = tween(150))
+        ) {
+            PhotoLightboxOverlay(
+                photos = uiState.photos,
+                initialIndex = lightboxInitialIndex,
+                onDismiss = { isLightboxOpen = false },
+                onRotateCounterClockwise = viewModel::rotatePhotoCounterClockwise,
+                onRotateClockwise = viewModel::rotatePhotoClockwise,
+                onDeletePhoto = viewModel::removePhoto
+            )
         }
     }
 }

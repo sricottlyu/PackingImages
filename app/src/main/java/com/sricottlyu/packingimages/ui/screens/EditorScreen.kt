@@ -65,7 +65,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -105,8 +104,8 @@ fun EditorScreen(
     generationProgress: GenerationProgress?,
     cachedCount: Int,
     onPickPhotos: () -> Unit,
+    onOpenPhotoPreview: (Int) -> Unit,
     onRotateClockwise: (String) -> Unit,
-    onRotateCounterClockwise: (String) -> Unit,
     onMovePhoto: (Int, Int) -> Unit,
     onRemovePhoto: (String) -> Unit,
     onClearAll: () -> Unit,
@@ -118,8 +117,6 @@ fun EditorScreen(
     modifier: Modifier = Modifier
 ) {
     var showClearConfirmDialog by remember { mutableStateOf(false) }
-    var isLightboxOpen by remember { mutableStateOf(false) }
-    var lightboxInitialIndex by remember { mutableIntStateOf(0) }
 
     if (showClearConfirmDialog) {
         AlertDialog(
@@ -141,17 +138,6 @@ fun EditorScreen(
                     Text("取消")
                 }
             }
-        )
-    }
-
-    if (isLightboxOpen && photos.isNotEmpty()) {
-        PhotoLightboxDialog(
-            photos = photos,
-            initialIndex = lightboxInitialIndex,
-            onDismiss = { isLightboxOpen = false },
-            onRotateCounterClockwise = onRotateCounterClockwise,
-            onRotateClockwise = onRotateClockwise,
-            onDeletePhoto = onRemovePhoto
         )
     }
 
@@ -285,8 +271,7 @@ fun EditorScreen(
                             scaleFactor = dragScale,
                             onPreviewClick = {
                                 if (!isGenerating) {
-                                    lightboxInitialIndex = index
-                                    isLightboxOpen = true
+                                    onOpenPhotoPreview(index)
                                 }
                             },
                             onRotateClick = { onRotateClockwise(item.id) },

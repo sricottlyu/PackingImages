@@ -1,14 +1,19 @@
 package com.sricottlyu.packingimages.ui.screens
 
+import android.app.Activity
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -22,10 +27,10 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.automirrored.rounded.RotateLeft
 import androidx.compose.material.icons.automirrored.rounded.RotateRight
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -33,6 +38,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -47,18 +53,19 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import androidx.core.view.WindowCompat
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.sricottlyu.packingimages.model.SelectedPhotoItem
 
 /**
- * 全屏大图预览弹窗（支持左右滑动翻页、双指捏合/双击放大检查手写字迹、单页左右旋转与删除）。
+ * 同窗口顶层全屏大图预览浮层（直接复用 Activity 主窗口的全面屏 Edge-to-Edge 坐标系，
+ * 彻底避免独立 Dialog 子窗口在顶部挖孔屏机型上整体下移导致底栏按钮裁切的问题）。
  */
 @Composable
-fun PhotoLightboxDialog(
+fun PhotoLightboxOverlay(
     photos: List<SelectedPhotoItem>,
     initialIndex: Int,
     onDismiss: () -> Unit,
@@ -66,8 +73,32 @@ fun PhotoLightboxDialog(
     onRotateClockwise: (String) -> Unit,
     onDeletePhoto: (String) -> Unit
 ) {
+    // 拦截系统侧滑/物理返回键，仅关闭大图预览而不退出编辑页
+    BackHandler(enabled = true, onBack = onDismiss)
+
+    // 深色预览背景激活期间临时将状态栏与导航栏图标切为浅色（白色文字），退出时还原系统主题设置
+    val darkTheme = isSystemInDarkTheme()
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        DisposableEffect(darkTheme) {
+            val window = (view.context as? Activity)?.window
+            val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+            controller?.isAppearanceLightStatusBars = false
+            controller?.isAppearanceLightNavigationBars = false
+            onDispose {
+                controller?.isAppearanceLightStatusBars = !darkTheme
+                controller?.isAppearanceLightNavigationBars = !darkTheme
+            }
+        }
+    }
+
+    val backdropColor = Color(0xF50A0D12)
     if (photos.isEmpty()) {
-        LaunchedEffect(Unit) { onDismiss() }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(backdropColor)
+        )
         return
     }
 
@@ -80,125 +111,123 @@ fun PhotoLightboxDialog(
     val currentIndex = pagerState.currentPage.coerceIn(0, photos.lastIndex)
     val currentPhoto = photos[currentIndex]
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        )
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(backdropColor)
+            // 吸收落在空白背景上的点击事件，防止穿透到底层编辑页卡片或按钮
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {}
+            )
     ) {
-        Box(
+        HorizontalPager(
+            state = pagerState,
+            modifier = Modifier.fillMaxSize(),
+            key = { page -> photos.getOrNull(page)?.id ?: page }
+        ) { pageIndex ->
+            val item = photos.getOrNull(pageIndex) ?: return@HorizontalPager
+            ZoomablePhotoPage(
+                item = item,
+                isCurrentPage = pageIndex == currentIndex
+            )
+        }
+
+        // 顶栏：简洁页码指示 "1/5" + 关闭按钮
+        Row(
             modifier = Modifier
-                .fillMaxSize()
-                .background(Color(0xF50A0D12))
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .align(Alignment.TopCenter),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            HorizontalPager(
-                state = pagerState,
-                modifier = Modifier.fillMaxSize(),
-                key = { page -> photos.getOrNull(page)?.id ?: page }
-            ) { pageIndex ->
-                val item = photos.getOrNull(pageIndex) ?: return@HorizontalPager
-                ZoomablePhotoPage(
-                    item = item,
-                    isCurrentPage = pageIndex == currentIndex
+            Surface(
+                shape = CircleShape,
+                color = Color.White.copy(alpha = 0.14f)
+            ) {
+                Text(
+                    text = "${currentIndex + 1}/${photos.size}",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Color.White,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                 )
             }
 
-            // 顶栏：简洁页码指示 "1/5" + 关闭按钮
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.background(Color.White.copy(alpha = 0.14f), CircleShape)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "关闭预览",
+                    tint = Color.White
+                )
+            }
+        }
+
+        // 底栏操作胶囊：向左 90° / 向右 90° / 删除此页（严格对齐主窗口底部导航栏安全边距）
+        Surface(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 16.dp),
+            shape = RoundedCornerShape(28.dp),
+            color = Color(0xFF1C2331).copy(alpha = 0.94f),
+            tonalElevation = 6.dp
+        ) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
-                    .align(Alignment.TopCenter),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Surface(
-                    shape = CircleShape,
-                    color = Color.White.copy(alpha = 0.14f)
-                ) {
-                    Text(
-                        text = "${currentIndex + 1}/${photos.size}",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = Color.White,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                    )
-                }
-
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.background(Color.White.copy(alpha = 0.14f), CircleShape)
-                ) {
+                TextButton(onClick = { onRotateCounterClockwise(currentPhoto.id) }) {
                     Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "关闭预览",
+                        imageVector = Icons.AutoMirrored.Rounded.RotateLeft,
+                        contentDescription = null,
                         tint = Color.White
                     )
+                    Text(
+                        text = "左转90°",
+                        color = Color.White,
+                        modifier = Modifier.padding(start = 4.dp)
+                    )
                 }
-            }
 
-            // 底栏操作胶囊：向左 90° / 向右 90° / 删除此页
-            Surface(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 20.dp),
-                shape = RoundedCornerShape(28.dp),
-                color = Color(0xFF1C2331).copy(alpha = 0.94f),
-                tonalElevation = 6.dp
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TextButton(onClick = { onRotateCounterClockwise(currentPhoto.id) }) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.RotateLeft,
-                            contentDescription = null,
-                            tint = Color.White
-                        )
-                        Text(
-                            text = "左转90°",
-                            color = Color.White,
-                            modifier = Modifier.padding(start = 4.dp)
-                        )
-                    }
+                TextButton(onClick = { onRotateClockwise(currentPhoto.id) }) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.RotateRight,
+                        contentDescription = null,
+                        tint = Color.White
+                    )
+                    Text(
+                        text = "右转90°",
+                        color = Color.White,
+                        modifier = Modifier.padding(start = 4.dp)
+                    )
+                }
 
-                    TextButton(onClick = { onRotateClockwise(currentPhoto.id) }) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.RotateRight,
-                            contentDescription = null,
-                            tint = Color.White
-                        )
-                        Text(
-                            text = "右转90°",
-                            color = Color.White,
-                            modifier = Modifier.padding(start = 4.dp)
-                        )
-                    }
-
-                    TextButton(
-                        onClick = {
-                            val deletingLastOne = photos.size == 1
-                            onDeletePhoto(currentPhoto.id)
-                            if (deletingLastOne) {
-                                onDismiss()
-                            }
+                TextButton(
+                    onClick = {
+                        val deletingLastOne = photos.size == 1
+                        onDeletePhoto(currentPhoto.id)
+                        if (deletingLastOne) {
+                            onDismiss()
                         }
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.DeleteOutline,
-                            contentDescription = null,
-                            tint = Color(0xFFFF8A8A)
-                        )
-                        Text(
-                            text = "删除",
-                            color = Color(0xFFFF8A8A),
-                            modifier = Modifier.padding(start = 4.dp)
-                        )
                     }
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = null,
+                        tint = Color(0xFFFF8A8A)
+                    )
+                    Text(
+                        text = "删除",
+                        color = Color(0xFFFF8A8A),
+                        modifier = Modifier.padding(start = 4.dp)
+                    )
                 }
             }
         }
@@ -231,6 +260,8 @@ private fun ZoomablePhotoPage(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
             .padding(horizontal = 12.dp, vertical = 72.dp)
             .pointerInput(item.id) {
                 detectTapGestures(
