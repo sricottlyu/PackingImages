@@ -62,7 +62,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -84,12 +84,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.sricottlyu.packingimages.core.image.LightboxGeometryCalculator
 import com.sricottlyu.packingimages.model.GenerationProgress
 import com.sricottlyu.packingimages.model.QualityPreset
 import com.sricottlyu.packingimages.model.SelectedPhotoItem
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyGridState
-import kotlin.math.roundToInt
 
 /**
  * 照片选入、拖拽排序、单页旋转与 PDF 打包主界面。
@@ -405,20 +405,31 @@ private fun PhotoGridCard(
 ) {
     val context = LocalContext.current
 
-    // 维护连续累进显示角度，使 270° -> 0° 顺时针平滑转过 +90° 而非倒转 270°
+    // 复用统一的连续最短路径角度算法，同帧同步且消除重复取模逻辑
     var cumulativeDegrees by remember(item.id) {
         mutableFloatStateOf(item.rotationDegrees.toFloat())
     }
-    LaunchedEffect(item.rotationDegrees) {
-        val currentMod = ((cumulativeDegrees.roundToInt() % 360) + 360) % 360
-        val delta = ((item.rotationDegrees - currentMod + 540) % 360) - 180
-        cumulativeDegrees += delta.toFloat()
+    val targetCumulativeDegrees = LightboxGeometryCalculator.nextCumulativeRotationDegrees(
+        previousCumulative = cumulativeDegrees,
+        targetRotationDegrees = item.rotationDegrees
+    )
+    SideEffect {
+        if (cumulativeDegrees != targetCumulativeDegrees) {
+            cumulativeDegrees = targetCumulativeDegrees
+        }
     }
-    val animatedRotation by animateFloatAsState(
-        targetValue = cumulativeDegrees,
+    val animatedRotationState = animateFloatAsState(
+        targetValue = targetCumulativeDegrees,
         animationSpec = tween(durationMillis = 220),
         label = "card_photo_rotation"
     )
+    val imageRequest = remember(context, item.uriString) {
+        ImageRequest.Builder(context)
+            .data(Uri.parse(item.uriString))
+            .size(720)
+            .crossfade(true)
+            .build()
+    }
 
     Card(
         shape = RoundedCornerShape(16.dp),
@@ -443,18 +454,14 @@ private fun PhotoGridCard(
                 .clickable(enabled = !isGenerating, onClick = onPreviewClick)
         ) {
             AsyncImage(
-                model = ImageRequest.Builder(context)
-                    .data(Uri.parse(item.uriString))
-                    .size(720)
-                    .crossfade(true)
-                    .build(),
+                model = imageRequest,
                 contentDescription = "第 ${pageIndex + 1} 页照片",
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(10.dp)
                     .graphicsLayer {
-                        rotationZ = animatedRotation
+                        rotationZ = animatedRotationState.value
                     }
             )
 

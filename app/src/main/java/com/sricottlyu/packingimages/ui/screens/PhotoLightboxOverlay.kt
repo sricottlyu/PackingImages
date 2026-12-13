@@ -275,24 +275,34 @@ private fun ZoomablePhotoPage(
         }
     }
 
-    val viewportMetrics = LightboxGeometryCalculator.calculate(
-        containerWidthPx = containerSize.width.toFloat(),
-        containerHeightPx = containerSize.height.toFloat(),
-        intrinsicSize = intrinsicSize,
-        rotationDegrees = item.rotationDegrees,
-        userScale = userScale
-    )
+    // 组合阶段仅需与 userScale 无关的 1.0x 基准适配系数，避免双指高频缩放时触发无意义的整页重组
+    val baseFitScale = remember(containerSize, intrinsicSize, item.rotationDegrees) {
+        LightboxGeometryCalculator.calculate(
+            containerWidthPx = containerSize.width.toFloat(),
+            containerHeightPx = containerSize.height.toFloat(),
+            intrinsicSize = intrinsicSize,
+            rotationDegrees = item.rotationDegrees,
+            userScale = 1f
+        ).baseFitScale
+    }
 
-    val animatedRotation by animateFloatAsState(
+    val animatedRotationState = animateFloatAsState(
         targetValue = targetCumulativeDegrees,
         animationSpec = tween(durationMillis = 220),
         label = "lightbox_rotation"
     )
-    val animatedBaseFitScale by animateFloatAsState(
-        targetValue = viewportMetrics.baseFitScale,
+    val animatedBaseFitScaleState = animateFloatAsState(
+        targetValue = baseFitScale,
         animationSpec = tween(durationMillis = 220),
         label = "lightbox_base_fit_scale"
     )
+    val imageRequest = remember(context, item.uriString) {
+        ImageRequest.Builder(context)
+            .data(Uri.parse(item.uriString))
+            .size(2048)
+            .crossfade(true)
+            .build()
+    }
 
     Box(
         modifier = Modifier
@@ -360,13 +370,8 @@ private fun ZoomablePhotoPage(
             },
         contentAlignment = Alignment.Center
     ) {
-        val effectiveScale = animatedBaseFitScale * userScale
         AsyncImage(
-            model = ImageRequest.Builder(context)
-                .data(Uri.parse(item.uriString))
-                .size(2048)
-                .crossfade(true)
-                .build(),
+            model = imageRequest,
             contentDescription = "作业照片大图预览",
             contentScale = ContentScale.Fit,
             onSuccess = { state ->
@@ -374,12 +379,14 @@ private fun ZoomablePhotoPage(
             },
             modifier = Modifier
                 .fillMaxSize()
+                // 在 graphicsLayer 绘制阶段读取动画与手势状态，跳过缩放/平移/旋转期间的组合与布局阶段
                 .graphicsLayer {
+                    val effectiveScale = animatedBaseFitScaleState.value * userScale
                     scaleX = effectiveScale
                     scaleY = effectiveScale
                     translationX = offsetX
                     translationY = offsetY
-                    rotationZ = animatedRotation
+                    rotationZ = animatedRotationState.value
                 }
         )
     }
