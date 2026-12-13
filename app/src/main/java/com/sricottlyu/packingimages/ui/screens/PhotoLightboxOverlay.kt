@@ -40,6 +40,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -65,7 +66,6 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.sricottlyu.packingimages.core.image.LightboxGeometryCalculator
 import com.sricottlyu.packingimages.model.SelectedPhotoItem
-import kotlin.math.roundToInt
 
 /**
  * 同窗口顶层全屏大图预览浮层（直接复用 Activity 主窗口的全面屏 Edge-to-Edge 坐标系，
@@ -261,27 +261,30 @@ private fun ZoomablePhotoPage(
         offsetY = 0f
     }
 
-    // 维护连续最短路径旋转角，使 0° <-> 270° 按用户点击方向平滑旋转 ±90° 而非反向绕转 270°
+    // 维护连续最短路径旋转角，与缩放动画同帧同步，使 0° <-> 270° 严格按所点方向转过 ±90°
     var cumulativeDegrees by remember(item.id) {
         mutableFloatStateOf(item.rotationDegrees.toFloat())
     }
-    LaunchedEffect(item.rotationDegrees) {
-        val currentMod = ((cumulativeDegrees.roundToInt() % 360) + 360) % 360
-        val delta = ((item.rotationDegrees - currentMod + 540) % 360) - 180
-        cumulativeDegrees += delta.toFloat()
+    val targetCumulativeDegrees = LightboxGeometryCalculator.nextCumulativeRotationDegrees(
+        previousCumulative = cumulativeDegrees,
+        targetRotationDegrees = item.rotationDegrees
+    )
+    SideEffect {
+        if (cumulativeDegrees != targetCumulativeDegrees) {
+            cumulativeDegrees = targetCumulativeDegrees
+        }
     }
 
     val viewportMetrics = LightboxGeometryCalculator.calculate(
         containerWidthPx = containerSize.width.toFloat(),
         containerHeightPx = containerSize.height.toFloat(),
-        intrinsicWidthPx = intrinsicSize.width,
-        intrinsicHeightPx = intrinsicSize.height,
+        intrinsicSize = intrinsicSize,
         rotationDegrees = item.rotationDegrees,
         userScale = userScale
     )
 
     val animatedRotation by animateFloatAsState(
-        targetValue = cumulativeDegrees,
+        targetValue = targetCumulativeDegrees,
         animationSpec = tween(durationMillis = 220),
         label = "lightbox_rotation"
     )
@@ -328,8 +331,7 @@ private fun ZoomablePhotoPage(
                             val liveMetrics = LightboxGeometryCalculator.calculate(
                                 containerWidthPx = containerSize.width.toFloat(),
                                 containerHeightPx = containerSize.height.toFloat(),
-                                intrinsicWidthPx = intrinsicSize.width,
-                                intrinsicHeightPx = intrinsicSize.height,
+                                intrinsicSize = intrinsicSize,
                                 rotationDegrees = latestRotationDegrees,
                                 userScale = nextScale
                             )

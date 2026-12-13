@@ -1,10 +1,68 @@
 package com.sricottlyu.packingimages.core.image
 
+import androidx.compose.ui.geometry.Size
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LightboxGeometryCalculatorTest {
+
+    @Test
+    fun handlesSizeUnspecifiedWithoutThrowingIllegalStateException() {
+        // 复现 v1.0.2 首帧图片尚未完成加载时 intrinsicSize 为 Size.Unspecified 的真实场景
+        val unrotated = LightboxGeometryCalculator.calculate(
+            containerWidthPx = 1000f,
+            containerHeightPx = 1800f,
+            intrinsicSize = Size.Unspecified,
+            rotationDegrees = 0,
+            userScale = 1f
+        )
+        assertEquals(1f, unrotated.baseFitScale, 0.001f)
+
+        val rotated = LightboxGeometryCalculator.calculate(
+            containerWidthPx = 1000f,
+            containerHeightPx = 1800f,
+            intrinsicSize = Size.Unspecified,
+            rotationDegrees = 270,
+            userScale = 1f
+        )
+        assertEquals(1000f / 1800f, rotated.baseFitScale, 0.001f)
+    }
+
+    @Test
+    fun rotates90DegreesInExactTappedDirectionAcrossZeroAnd270Boundary() {
+        // 12 点钟方向 (0°) 逆时针转 90° (目标 270°) -> 必须直接变为 -90°，绝不能正向转 +270°
+        val afterCcwFrom12 = LightboxGeometryCalculator.nextCumulativeRotationDegrees(
+            previousCumulative = 0f,
+            targetRotationDegrees = 270
+        )
+        assertEquals(-90f, afterCcwFrom12, 0.001f)
+
+        // 9 点钟方向 (-90° 或 +270°) 顺时针转 90° (目标 0°) -> 必须正向 +90°（分别到 0° 或 +360°），绝不能倒转 -270°
+        assertEquals(
+            0f,
+            LightboxGeometryCalculator.nextCumulativeRotationDegrees(
+                previousCumulative = -90f,
+                targetRotationDegrees = 0
+            ),
+            0.001f
+        )
+        assertEquals(
+            360f,
+            LightboxGeometryCalculator.nextCumulativeRotationDegrees(
+                previousCumulative = 270f,
+                targetRotationDegrees = 0
+            ),
+            0.001f
+        )
+
+        // 连续逆时针转满一圈：0 -> -90 -> -180 -> -270 -> -360
+        var angle = 0f
+        for (target in listOf(270, 180, 90, 0)) {
+            angle = LightboxGeometryCalculator.nextCumulativeRotationDegrees(angle, target)
+        }
+        assertEquals(-360f, angle, 0.001f)
+    }
 
     @Test
     fun shrinksPortraitPhotoRotated90DegreesToFitInsidePortraitViewportWidth() {

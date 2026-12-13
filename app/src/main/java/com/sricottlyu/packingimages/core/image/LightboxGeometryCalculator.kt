@@ -1,7 +1,10 @@
 package com.sricottlyu.packingimages.core.image
 
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.isSpecified
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * 全屏大图预览在指定视口、旋转角与用户缩放倍率下的几何适配结果。
@@ -21,6 +24,29 @@ data class LightboxViewportMetrics(
 )
 
 object LightboxGeometryCalculator {
+
+    /**
+     * 安全接收 Compose `Size`（可能为 `Size.Unspecified`）的重载版本。
+     * 必须先通过 `intrinsicSize.isSpecified` 判断，避免在 Compose 1.7 中直接读取 `.width/.height` 抛出 IllegalStateException。
+     */
+    fun calculate(
+        containerWidthPx: Float,
+        containerHeightPx: Float,
+        intrinsicSize: Size,
+        rotationDegrees: Int,
+        userScale: Float
+    ): LightboxViewportMetrics {
+        val intrinsicWidthPx = if (intrinsicSize.isSpecified) intrinsicSize.width else 0f
+        val intrinsicHeightPx = if (intrinsicSize.isSpecified) intrinsicSize.height else 0f
+        return calculate(
+            containerWidthPx = containerWidthPx,
+            containerHeightPx = containerHeightPx,
+            intrinsicWidthPx = intrinsicWidthPx,
+            intrinsicHeightPx = intrinsicHeightPx,
+            rotationDegrees = rotationDegrees,
+            userScale = userScale
+        )
+    }
 
     fun calculate(
         containerWidthPx: Float,
@@ -102,5 +128,20 @@ object LightboxGeometryCalculator {
             maxPanOffsetXPx = maxPanOffsetXPx,
             maxPanOffsetYPx = maxPanOffsetYPx
         )
+    }
+
+    /**
+     * 计算最短路径的连续旋转目标角度：
+     * - 12 点钟 (0°) 逆时针转到 9 点钟 (270°) -> 步进 -90°（而非反方向转 +270°）；
+     * - 9 点钟 (270° 或 -90°) 顺时针转回 12 点钟 (0°) -> 步进 +90°（而非反方向转 -270°）。
+     */
+    fun nextCumulativeRotationDegrees(
+        previousCumulative: Float,
+        targetRotationDegrees: Int
+    ): Float {
+        val normalizedTarget = ((targetRotationDegrees % 360) + 360) % 360
+        val currentMod = ((previousCumulative.roundToInt() % 360) + 360) % 360
+        val delta = ((normalizedTarget - currentMod + 540) % 360) - 180
+        return previousCumulative + delta.toFloat()
     }
 }
