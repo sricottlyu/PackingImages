@@ -42,27 +42,34 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.sricottlyu.packingimages.core.image.LightboxGeometryCalculator
 import com.sricottlyu.packingimages.model.SelectedPhotoItem
+import kotlin.math.roundToInt
 
 /**
  * 同窗口顶层全屏大图预览浮层（直接复用 Activity 主窗口的全面屏 Edge-to-Edge 坐标系，
- * 彻底避免独立 Dialog 子窗口在顶部挖孔屏机型上整体下移导致底栏按钮裁切的问题）。
+ * 并通过 `LightboxGeometryCalculator` 保证任意 90° 旋转角度下 1.0x 最小视图完整落入屏幕内）。
  */
 @Composable
 fun PhotoLightboxOverlay(
@@ -240,21 +247,48 @@ private fun ZoomablePhotoPage(
     isCurrentPage: Boolean
 ) {
     val context = LocalContext.current
-    var scale by remember(item.id) { mutableFloatStateOf(1f) }
+    var userScale by remember(item.id) { mutableFloatStateOf(1f) }
     var offsetX by remember(item.id) { mutableFloatStateOf(0f) }
     var offsetY by remember(item.id) { mutableFloatStateOf(0f) }
+    var containerSize by remember(item.id) { mutableStateOf(IntSize.Zero) }
+    var intrinsicSize by remember(item.id, item.uriString) { mutableStateOf(Size.Unspecified) }
+    val latestRotationDegrees by rememberUpdatedState(item.rotationDegrees)
 
-    // 切走页面或旋转照片时自动复位缩放比例，避免画面跑偏
+    // 切走页面或旋转照片时自动复位用户缩放与平移偏移，保证旋转后完整居中呈现
     LaunchedEffect(isCurrentPage, item.rotationDegrees) {
-        scale = 1f
+        userScale = 1f
         offsetX = 0f
         offsetY = 0f
     }
 
+    // 维护连续最短路径旋转角，使 0° <-> 270° 按用户点击方向平滑旋转 ±90° 而非反向绕转 270°
+    var cumulativeDegrees by remember(item.id) {
+        mutableFloatStateOf(item.rotationDegrees.toFloat())
+    }
+    LaunchedEffect(item.rotationDegrees) {
+        val currentMod = ((cumulativeDegrees.roundToInt() % 360) + 360) % 360
+        val delta = ((item.rotationDegrees - currentMod + 540) % 360) - 180
+        cumulativeDegrees += delta.toFloat()
+    }
+
+    val viewportMetrics = LightboxGeometryCalculator.calculate(
+        containerWidthPx = containerSize.width.toFloat(),
+        containerHeightPx = containerSize.height.toFloat(),
+        intrinsicWidthPx = intrinsicSize.width,
+        intrinsicHeightPx = intrinsicSize.height,
+        rotationDegrees = item.rotationDegrees,
+        userScale = userScale
+    )
+
     val animatedRotation by animateFloatAsState(
-        targetValue = item.rotationDegrees.toFloat(),
+        targetValue = cumulativeDegrees,
         animationSpec = tween(durationMillis = 220),
         label = "lightbox_rotation"
+    )
+    val animatedBaseFitScale by animateFloatAsState(
+        targetValue = viewportMetrics.baseFitScale,
+        animationSpec = tween(durationMillis = 220),
+        label = "lightbox_base_fit_scale"
     )
 
     Box(
@@ -263,35 +297,52 @@ private fun ZoomablePhotoPage(
             .statusBarsPadding()
             .navigationBarsPadding()
             .padding(horizontal = 12.dp, vertical = 72.dp)
+            // 必须在所有 padding 之后测量，以获取 AsyncImage 实际所在的精确视口像素尺寸
+            .onSizeChanged { containerSize = it }
             .pointerInput(item.id) {
                 detectTapGestures(
                     onDoubleTap = {
-                        if (scale > 1.05f) {
-                            scale = 1f
+                        if (userScale > 1.05f) {
+                            userScale = 1f
                             offsetX = 0f
                             offsetY = 0f
                         } else {
-                            scale = 2.5f
+                            userScale = 2.5f
                         }
                     }
                 )
             }
             .pointerInput(item.id) {
-                // 仅在双指缩放或已放大 (>1.02x) 时消费手势，保证 1x 下单指左右滑动能顺畅翻页
+                // 仅在双指缩放或已放大 (>1.02x) 时消费手势，保证 1.0x 下单指左右滑动能顺畅翻页
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false)
                     do {
                         val event = awaitPointerEvent()
                         val pointerCount = event.changes.count { it.pressed }
-                        if (pointerCount >= 2 || scale > 1.02f) {
+                        if (pointerCount >= 2 || userScale > 1.02f) {
                             val zoomChange = event.calculateZoom()
                             val panChange: Offset = event.calculatePan()
-                            val nextScale = (scale * zoomChange).coerceIn(1f, 4.5f)
-                            scale = nextScale
+                            val nextScale = (userScale * zoomChange).coerceIn(1f, 4.5f)
+                            userScale = nextScale
+
+                            val liveMetrics = LightboxGeometryCalculator.calculate(
+                                containerWidthPx = containerSize.width.toFloat(),
+                                containerHeightPx = containerSize.height.toFloat(),
+                                intrinsicWidthPx = intrinsicSize.width,
+                                intrinsicHeightPx = intrinsicSize.height,
+                                rotationDegrees = latestRotationDegrees,
+                                userScale = nextScale
+                            )
+
                             if (nextScale > 1.02f) {
-                                val maxOffset = 700f * (nextScale - 1f)
-                                offsetX = (offsetX + panChange.x).coerceIn(-maxOffset, maxOffset)
-                                offsetY = (offsetY + panChange.y).coerceIn(-maxOffset, maxOffset)
+                                offsetX = (offsetX + panChange.x).coerceIn(
+                                    -liveMetrics.maxPanOffsetXPx,
+                                    liveMetrics.maxPanOffsetXPx
+                                )
+                                offsetY = (offsetY + panChange.y).coerceIn(
+                                    -liveMetrics.maxPanOffsetYPx,
+                                    liveMetrics.maxPanOffsetYPx
+                                )
                                 event.changes.forEach { change ->
                                     if (change.positionChanged()) {
                                         change.consume()
@@ -307,6 +358,7 @@ private fun ZoomablePhotoPage(
             },
         contentAlignment = Alignment.Center
     ) {
+        val effectiveScale = animatedBaseFitScale * userScale
         AsyncImage(
             model = ImageRequest.Builder(context)
                 .data(Uri.parse(item.uriString))
@@ -315,11 +367,14 @@ private fun ZoomablePhotoPage(
                 .build(),
             contentDescription = "作业照片大图预览",
             contentScale = ContentScale.Fit,
+            onSuccess = { state ->
+                intrinsicSize = state.painter.intrinsicSize
+            },
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
+                    scaleX = effectiveScale
+                    scaleY = effectiveScale
                     translationX = offsetX
                     translationY = offsetY
                     rotationZ = animatedRotation
