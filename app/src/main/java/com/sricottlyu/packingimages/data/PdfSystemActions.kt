@@ -12,6 +12,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import androidx.core.content.FileProvider
 import com.sricottlyu.packingimages.core.storage.FilenameSanitizer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -72,16 +73,21 @@ object PdfSystemActions {
      */
     suspend fun savePdfToDownloads(context: Context, pdfFile: File): Result<String> =
         withContext(Dispatchers.IO) {
-            runCatching {
+            try {
                 if (!pdfFile.exists() || !pdfFile.isFile) {
                     throw IOException("缓存文件不存在或已被清理")
                 }
 
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val displayPath = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     saveViaMediaStore(context, pdfFile)
                 } else {
                     saveViaLegacyPublicDownloads(context, pdfFile)
                 }
+                Result.success(displayPath)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Result.failure(t)
             }
         }
 

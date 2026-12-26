@@ -3,8 +3,15 @@ package com.sricottlyu.packingimages.ui
 import androidx.lifecycle.SavedStateHandle
 import com.sricottlyu.packingimages.core.pdf.PdfGenerationCoordinator
 import com.sricottlyu.packingimages.core.storage.CacheRepository
+import com.sricottlyu.packingimages.core.storage.PdfDownloadsExporter
 import com.sricottlyu.packingimages.data.AutoCleanPreferenceStore
 import com.sricottlyu.packingimages.model.EncodedPageJpeg
+import com.sricottlyu.packingimages.model.GeneratedPdfResult
+import com.sricottlyu.packingimages.model.GenerationProgress
+import com.sricottlyu.packingimages.model.QualityPreset
+import com.sricottlyu.packingimages.model.SelectedPhotoItem
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -20,6 +27,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.File
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class MainViewModelTest {
@@ -47,22 +55,26 @@ class MainViewModelTest {
     }
 
     private fun createViewModel(
-        pdfDir: java.io.File = tempFolder.newFolder(),
-        savedStateHandle: SavedStateHandle = SavedStateHandle()
-    ): MainViewModel {
-        val repo = CacheRepository(pdfDir)
-        val coordinator = PdfGenerationCoordinator { _, _ ->
+        pdfDir: File = tempFolder.newFolder(),
+        savedStateHandle: SavedStateHandle = SavedStateHandle(),
+        coordinator: PdfGenerationCoordinator = PdfGenerationCoordinator { _, _ ->
             EncodedPageJpeg(
                 jpegBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x11, 0xFF.toByte(), 0xD9.toByte()),
                 widthPx = 1500,
                 heightPx = 2000
             )
+        },
+        downloadsExporter: PdfDownloadsExporter = PdfDownloadsExporter { file ->
+            Result.success("Download/PackingImages/${file.name}")
         }
+    ): MainViewModel {
+        val repo = CacheRepository(pdfDir)
         return MainViewModel(
             savedStateHandle = savedStateHandle,
             cacheRepository = repo,
             coordinator = coordinator,
             preferenceStore = FakePrefStore(true),
+            downloadsExporter = downloadsExporter,
             ioDispatcher = testDispatcher
         )
     }
@@ -178,27 +190,119 @@ class MainViewModelTest {
     }
 
     @Test
-    fun clearsIsSavingToDownloadsOnStartNewTaskAndLateSaveCallback() = runTest {
+    fun managesDownloadExportInsideViewModelScopeAndPreventsDuplicateAndHandlesFailure() = runTest {
+        val pdfDir = tempFolder.newFolder("pdfs_vm_save")
+        val exportGate = CompletableDeferred<Result<String>>()
+        var exportInvocations = 0
+
+        val vm = createViewModel(
+            pdfDir = pdfDir,
+            downloadsExporter = PdfDownloadsExporter {
+                exportInvocations++
+                exportGate.await()
+            }
+        )
+
+        vm.appendPhotoUris(listOf("content://img/1"))
+        vm.updateFilenameInput("数分作业")
+        vm.generatePdf()
+        val activeFilePath = vm.uiState.value.activeResult!!.filePath
+
+        // 发起保存：进入处理中，重复点击同一文件被防重拦截
+        vm.savePdfToDownloads(activeFilePath, isActiveResult = true)
+        assertTrue(vm.uiState.value.isSavingToDownloads)
+        vm.savePdfToDownloads(activeFilePath, isActiveResult = true)
+        assertEquals(1, exportInvocations)
+
+        // 首次模拟保存失败：解除处理中并提示失败原因，允许重试
+        exportGate.complete(Result.failure(IllegalStateException("磁盘空间不足")))
+        assertFalse(vm.uiState.value.isSavingToDownloads)
+        assertTrue(vm.uiState.value.userMessage?.contains("磁盘空间不足") == true)
+        vm.consumeUserMessage()
+
+        // 第二次重试成功：解除处理中并回填保存路径
+        val retryVm = createViewModel(
+            pdfDir = tempFolder.newFolder("pdfs_vm_save_ok"),
+            downloadsExporter = PdfDownloadsExporter { file ->
+                Result.success("Download/PackingImages/${file.name}")
+            }
+        )
+        retryVm.appendPhotoUris(listOf("content://img/1"))
+        retryVm.updateFilenameInput("数分作业")
+        retryVm.generatePdf()
+        val retryPath = retryVm.uiState.value.activeResult!!.filePath
+        retryVm.savePdfToDownloads(retryPath, isActiveResult = true)
+        assertFalse(retryVm.uiState.value.isSavingToDownloads)
+        assertEquals(
+            "Download/PackingImages/数分作业.pdf",
+            retryVm.uiState.value.activeResult?.savedDownloadsName
+        )
+    }
+
+    @Test
+    fun resetsSavingStateCleanlyWhenStartNewTaskRunsWhileSaveIsInFlight() = runTest {
         val pdfDir = tempFolder.newFolder("pdfs_save_race")
-        val vm = createViewModel(pdfDir = pdfDir)
+        val exportGate = CompletableDeferred<Result<String>>()
+        val vm = createViewModel(
+            pdfDir = pdfDir,
+            downloadsExporter = PdfDownloadsExporter { exportGate.await() }
+        )
 
         vm.appendPhotoUris(listOf("content://img/1"))
         vm.generatePdf()
         val firstFilePath = vm.uiState.value.activeResult!!.filePath
 
-        // 模拟点击保存到 Download 后尚未完成时用户立刻点击“开始新任务”
-        vm.setSavingToDownloads(true)
+        // 点击保存尚未完成时立即开启新任务：状态立即复位，且旧保存晚到回调不会污染新任务
+        vm.savePdfToDownloads(firstFilePath, isActiveResult = true)
         assertTrue(vm.uiState.value.isSavingToDownloads)
 
         vm.startNewTask()
         assertFalse(vm.uiState.value.isSavingToDownloads)
 
-        // 即使旧任务的异步保存回调晚到，也不得污染新任务状态或卡死保存按钮
-        vm.setSavingToDownloads(true)
-        vm.markActiveResultSavedToDownloads(
-            expectedFilePath = firstFilePath,
-            savedDisplayPath = "Download/PackingImages/old.pdf"
-        )
+        exportGate.complete(Result.success("Download/PackingImages/old.pdf"))
         assertFalse(vm.uiState.value.isSavingToDownloads)
+        assertEquals(null, vm.uiState.value.activeResult)
+    }
+
+    @Test
+    fun staysConsistentWithDiskWhenCancelRacesAfterAtomicCommit() = runTest {
+        val pdfDir = tempFolder.newFolder("pdfs_cancel_after_commit")
+        val committedFile = File(pdfDir, "committed.pdf").apply {
+            writeBytes(byteArrayOf(0x25, 0x50, 0x44, 0x46))
+        }
+        val racingCoordinator = object : PdfGenerationCoordinator({ _, _ ->
+            error("unused")
+        }) {
+            override suspend fun generate(
+                outputDirectory: File,
+                rawFilename: String,
+                fallbackStem: String,
+                items: List<SelectedPhotoItem>,
+                preset: QualityPreset,
+                overwriteSessionFile: File?,
+                onProgress: (GenerationProgress) -> Unit,
+                onCommitted: (GeneratedPdfResult) -> Unit
+            ): GeneratedPdfResult {
+                onCommitted(
+                    GeneratedPdfResult(
+                        filePath = committedFile.absolutePath,
+                        fileName = committedFile.name,
+                        pageCount = items.size,
+                        sizeBytes = committedFile.length()
+                    )
+                )
+                throw CancellationException("提交后返回时恰好触发取消")
+            }
+        }
+
+        val vm = createViewModel(pdfDir = pdfDir, coordinator = racingCoordinator)
+        vm.appendPhotoUris(listOf("content://img/1"))
+        vm.generatePdf()
+
+        // 文件已落盘提交：UI 必须进入结果页并展示该文件，而非误提示“已取消生成”
+        assertEquals(AppScreen.RESULT, vm.uiState.value.currentScreen)
+        assertTrue(vm.uiState.value.activeResultFileExists)
+        assertEquals("committed.pdf", vm.uiState.value.activeResult?.fileName)
+        assertEquals(null, vm.uiState.value.userMessage)
     }
 }

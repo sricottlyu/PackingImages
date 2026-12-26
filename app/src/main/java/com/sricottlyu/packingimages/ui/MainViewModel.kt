@@ -10,8 +10,10 @@ import androidx.lifecycle.viewmodel.CreationExtras
 import com.sricottlyu.packingimages.core.pdf.PdfGenerationCoordinator
 import com.sricottlyu.packingimages.core.storage.CacheRepository
 import com.sricottlyu.packingimages.core.storage.FilenameSanitizer
+import com.sricottlyu.packingimages.core.storage.PdfDownloadsExporter
 import com.sricottlyu.packingimages.data.AndroidPageImageSource
 import com.sricottlyu.packingimages.data.AutoCleanPreferenceStore
+import com.sricottlyu.packingimages.data.PdfSystemActions
 import com.sricottlyu.packingimages.data.SharedPreferencesAutoCleanStore
 import com.sricottlyu.packingimages.model.CachedPdfItem
 import com.sricottlyu.packingimages.model.GeneratedPdfResult
@@ -23,6 +25,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -82,6 +85,7 @@ class MainViewModel(
     private val cacheRepository: CacheRepository,
     private val coordinator: PdfGenerationCoordinator,
     private val preferenceStore: AutoCleanPreferenceStore,
+    private val downloadsExporter: PdfDownloadsExporter,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) : ViewModel() {
 
@@ -106,11 +110,15 @@ class MainViewModel(
                     val repo = CacheRepository(pdfDir)
                     val coordinator = PdfGenerationCoordinator(AndroidPageImageSource(appContext))
                     val prefs = SharedPreferencesAutoCleanStore(appContext)
+                    val exporter = PdfDownloadsExporter { file ->
+                        PdfSystemActions.savePdfToDownloads(appContext, file)
+                    }
                     return MainViewModel(
                         savedStateHandle = handle,
                         cacheRepository = repo,
                         coordinator = coordinator,
-                        preferenceStore = prefs
+                        preferenceStore = prefs,
+                        downloadsExporter = exporter
                     ) as T
                 }
             }
@@ -123,6 +131,7 @@ class MainViewModel(
 
     private var sessionDraftFilePath: String? = savedStateHandle.get<String>(KEY_SESSION_DRAFT_PATH)
     private var generationJob: Job? = null
+    private val inFlightSavePaths = mutableSetOf<String>()
 
     private val _uiState = MutableStateFlow(buildInitialState())
     val uiState: StateFlow<AppUiState> = _uiState.asStateFlow()
@@ -326,6 +335,7 @@ class MainViewModel(
                 )
             }
 
+            var committedResult: GeneratedPdfResult? = null
             try {
                 val overwriteTarget = sessionDraftFilePath?.let { File(it) }
                 val generated = withContext(ioDispatcher) {
@@ -338,33 +348,29 @@ class MainViewModel(
                         overwriteSessionFile = overwriteTarget,
                         onProgress = { progress ->
                             _uiState.update { state -> state.copy(generationProgress = progress) }
+                        },
+                        onCommitted = { result ->
+                            committedResult = result
                         }
                     )
                 }
 
-                updateSessionDraftPath(generated.filePath)
-                persistResult(generated)
-                persistScreen(AppScreen.RESULT)
-
-                val cached = withContext(ioDispatcher) { cacheRepository.listCachedPdfs() }
-                _uiState.update {
-                    it.copy(
-                        currentScreen = AppScreen.RESULT,
-                        isGenerating = false,
-                        generationProgress = null,
-                        activeResult = generated,
-                        activeResultFileExists = true,
-                        cachedFiles = cached,
-                        totalCacheBytes = cached.sumOf { item -> item.sizeBytes }
-                    )
-                }
+                applyGenerationSuccess(generated)
             } catch (_: CancellationException) {
-                _uiState.update {
-                    it.copy(
-                        isGenerating = false,
-                        generationProgress = null,
-                        userMessage = "已取消生成"
-                    )
+                // 若文件已在不可中断提交阶段完成落盘，则与磁盘状态保持一致，绝不误报“已取消生成”
+                val alreadyCommitted = committedResult
+                if (alreadyCommitted != null) {
+                    withContext(NonCancellable) {
+                        applyGenerationSuccess(alreadyCommitted)
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            isGenerating = false,
+                            generationProgress = null,
+                            userMessage = "已取消生成"
+                        )
+                    }
                 }
             } catch (pe: PageProcessingException) {
                 _uiState.update {
@@ -385,6 +391,25 @@ class MainViewModel(
             } finally {
                 generationJob = null
             }
+        }
+    }
+
+    private suspend fun applyGenerationSuccess(generated: GeneratedPdfResult) {
+        updateSessionDraftPath(generated.filePath)
+        persistResult(generated)
+        persistScreen(AppScreen.RESULT)
+
+        val cached = withContext(ioDispatcher) { cacheRepository.listCachedPdfs() }
+        _uiState.update {
+            it.copy(
+                currentScreen = AppScreen.RESULT,
+                isGenerating = false,
+                generationProgress = null,
+                activeResult = generated,
+                activeResultFileExists = true,
+                cachedFiles = cached,
+                totalCacheBytes = cached.sumOf { item -> item.sizeBytes }
+            )
         }
     }
 
@@ -424,34 +449,68 @@ class MainViewModel(
         }
     }
 
-    fun markActiveResultSavedToDownloads(expectedFilePath: String, savedDisplayPath: String) {
-        val currentResult = _uiState.value.activeResult
-        if (currentResult == null || currentResult.filePath != expectedFilePath) {
-            _uiState.update {
-                it.copy(
-                    isSavingToDownloads = false,
-                    userMessage = "已保存至 $savedDisplayPath"
+    /**
+     * 在 `viewModelScope` 内执行下载目录保存，确保旋转屏幕时异步复制不会被取消且保存状态准确收口。
+     */
+    fun savePdfToDownloads(filePath: String, isActiveResult: Boolean) {
+        if (isActiveResult && (
+                _uiState.value.isSavingToDownloads ||
+                    _uiState.value.activeResult?.savedDownloadsName != null
                 )
-            }
+        ) {
             return
         }
-        val updated = currentResult.copy(savedDownloadsName = savedDisplayPath)
-        persistResult(updated)
-        _uiState.update {
-            it.copy(
-                activeResult = updated,
-                isSavingToDownloads = false,
-                userMessage = "已保存至 $savedDisplayPath"
-            )
+        if (!inFlightSavePaths.add(filePath)) {
+            return
         }
-    }
 
-    fun setSavingToDownloads(saving: Boolean) {
-        _uiState.update { it.copy(isSavingToDownloads = saving) }
+        if (isActiveResult) {
+            _uiState.update { it.copy(isSavingToDownloads = true) }
+        }
+
+        viewModelScope.launch {
+            try {
+                val result = withContext(ioDispatcher) {
+                    downloadsExporter.saveToDownloads(File(filePath))
+                }
+                result
+                    .onSuccess { savedDisplayPath ->
+                        _uiState.update { state ->
+                            val currentResult = state.activeResult
+                            val updatedResult = if (
+                                isActiveResult &&
+                                currentResult != null &&
+                                currentResult.filePath == filePath
+                            ) {
+                                currentResult.copy(savedDownloadsName = savedDisplayPath).also {
+                                    persistResult(it)
+                                }
+                            } else {
+                                currentResult
+                            }
+                            state.copy(
+                                activeResult = updatedResult,
+                                isSavingToDownloads = if (isActiveResult) false else state.isSavingToDownloads,
+                                userMessage = "已保存至 $savedDisplayPath"
+                            )
+                        }
+                    }
+                    .onFailure { err ->
+                        _uiState.update { state ->
+                            state.copy(
+                                isSavingToDownloads = if (isActiveResult) false else state.isSavingToDownloads,
+                                userMessage = "保存失败：${err.message ?: "请检查存储空间"}"
+                            )
+                        }
+                    }
+            } finally {
+                inFlightSavePaths.remove(filePath)
+            }
+        }
     }
 
     fun postUserMessage(message: String) {
-        _uiState.update { it.copy(userMessage = message, isSavingToDownloads = false) }
+        _uiState.update { it.copy(userMessage = message) }
     }
 
     fun consumeUserMessage() {

@@ -33,7 +33,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -49,7 +48,6 @@ import com.sricottlyu.packingimages.ui.screens.EditorScreen
 import com.sricottlyu.packingimages.ui.screens.PhotoLightboxOverlay
 import com.sricottlyu.packingimages.ui.screens.ResultScreen
 import com.sricottlyu.packingimages.ui.theme.PackingImagesTheme
-import kotlinx.coroutines.launch
 import java.io.File
 
 /**
@@ -76,15 +74,15 @@ class MainActivity : ComponentActivity() {
 private fun PackingImagesApp(viewModel: MainViewModel) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
     val launchPhotoPicker = rememberOrderedPhotoPickerLauncher { pickedUriStrings ->
         viewModel.appendPhotoUris(pickedUriStrings)
     }
 
-    // 记录在 Android 8~9 上等待运行时存储权限回调后再继续执行的待保存文件
-    var pendingSaveRequest by remember { mutableStateOf<Pair<File, Boolean>?>(null) }
+    // 记录在 Android 8~9 上等待运行时存储权限回调后再继续执行的待保存文件（使用 rememberSaveable 跨旋转保留）
+    var pendingSaveFilePath by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingSaveIsActiveResult by rememberSaveable { mutableStateOf(false) }
 
     // 顶层全屏大图预览状态（直接挂载于主窗口根容器，保证与主界面一致的 Edge-to-Edge 安全边距）
     var isLightboxOpen by rememberSaveable { mutableStateOf(false) }
@@ -96,35 +94,15 @@ private fun PackingImagesApp(viewModel: MainViewModel) {
         }
     }
 
-    fun executeSave(file: File, isActiveResult: Boolean) {
-        if (isActiveResult) {
-            viewModel.setSavingToDownloads(true)
-        }
-        coroutineScope.launch {
-            PdfSystemActions.savePdfToDownloads(context, file)
-                .onSuccess { savedPath ->
-                    if (isActiveResult) {
-                        viewModel.markActiveResultSavedToDownloads(
-                            expectedFilePath = file.absolutePath,
-                            savedDisplayPath = savedPath
-                        )
-                    } else {
-                        viewModel.postUserMessage("已保存至 $savedPath")
-                    }
-                }
-                .onFailure { err ->
-                    viewModel.postUserMessage("保存失败：${err.message ?: "请检查存储空间"}")
-                }
-        }
-    }
-
     val legacyWritePermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
-        val pending = pendingSaveRequest
-        pendingSaveRequest = null
-        if (granted && pending != null) {
-            executeSave(pending.first, pending.second)
+        val pendingPath = pendingSaveFilePath
+        val pendingIsActive = pendingSaveIsActiveResult
+        pendingSaveFilePath = null
+        pendingSaveIsActiveResult = false
+        if (granted && pendingPath != null) {
+            viewModel.savePdfToDownloads(pendingPath, pendingIsActive)
         } else if (!granted) {
             viewModel.postUserMessage("未授予存储权限，无法写入 Download 目录")
         }
@@ -137,10 +115,11 @@ private fun PackingImagesApp(viewModel: MainViewModel) {
                 Manifest.permission.WRITE_EXTERNAL_STORAGE
             ) != PackageManager.PERMISSION_GRANTED
         ) {
-            pendingSaveRequest = file to isActiveResult
+            pendingSaveFilePath = file.absolutePath
+            pendingSaveIsActiveResult = isActiveResult
             legacyWritePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         } else {
-            executeSave(file, isActiveResult)
+            viewModel.savePdfToDownloads(file.absolutePath, isActiveResult)
         }
     }
 

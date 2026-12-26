@@ -90,4 +90,56 @@ class CacheRepositoryTest {
         assertFalse(expiredPdf.exists())
         assertTrue(freshPdf.exists())
     }
+
+    @Test
+    fun listsNestedVersionedPdfsAlongsideLegacyFlatPdfsAndCleansEmptyVersionDirs() {
+        val pdfDir = tempFolder.newFolder("pdfs_nested")
+        val siblingDir = tempFolder.newFolder("pdfs_other")
+        val siblingFile = File(siblingDir, "secret.pdf").apply {
+            writeBytes(ByteArray(30))
+        }
+
+        val legacyFlat = File(pdfDir, "legacy.pdf").apply {
+            writeBytes(ByteArray(100))
+            setLastModified(10_000L)
+        }
+        val versionDir = File(pdfDir, "ver-uuid-1").apply { mkdirs() }
+        val nestedPdf = File(versionDir, "homework.pdf").apply {
+            writeBytes(ByteArray(220))
+            setLastModified(50_000L)
+        }
+        val expiredVersionDir = File(pdfDir, "ver-uuid-expired").apply { mkdirs() }
+        val expiredNestedPdf = File(expiredVersionDir, "old_hw.pdf").apply {
+            writeBytes(ByteArray(80))
+            setLastModified(1_000L)
+        }
+
+        val repo = CacheRepository(pdfDir, clockMillis = { 1_000_000_000L })
+        val items = repo.listCachedPdfs()
+        assertEquals(
+            listOf(nestedPdf.name, legacyFlat.name, expiredNestedPdf.name),
+            items.map { it.name }
+        )
+        assertEquals(400L, repo.totalSizeBytes())
+
+        // 兄弟目录同前缀路径必须被拒绝删除
+        val siblingDeleted = repo.deleteFiles(setOf(siblingFile.absolutePath))
+        assertEquals(0, siblingDeleted)
+        assertTrue(siblingFile.exists())
+
+        // 删除嵌套版本目录内的 PDF 后，空的版本目录也应被一并清理
+        val deleted = repo.deleteFiles(setOf(nestedPdf.absolutePath))
+        assertEquals(1, deleted)
+        assertFalse(nestedPdf.exists())
+        assertFalse(versionDir.exists())
+        assertTrue(legacyFlat.exists())
+
+        // 7 天自动清理应清除过期嵌套 PDF 及其空版本目录，同时保留未过期文件
+        legacyFlat.setLastModified(1_000_000_000L - 86_400_000L)
+        val cleaned = repo.cleanExpired(autoClean7Days = true)
+        assertEquals(1, cleaned)
+        assertFalse(expiredNestedPdf.exists())
+        assertFalse(expiredVersionDir.exists())
+        assertTrue(legacyFlat.exists())
+    }
 }

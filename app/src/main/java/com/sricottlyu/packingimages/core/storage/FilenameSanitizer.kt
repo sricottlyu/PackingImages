@@ -3,6 +3,7 @@ package com.sricottlyu.packingimages.core.storage
 import java.io.File
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 /**
  * PDF 文件名清洗与重名冲突解析工具。
@@ -46,9 +47,40 @@ object FilenameSanitizer {
     }
 
     /**
-     * 解析目标输出 PDF 文件：
-     * - 若用户从结果页“返回修改”且未改名（目标路径与 overwriteSessionFile 一致），直接复用覆盖该文件；
-     * - 若与其他已有历史缓存重名，自动递增追加 " (1)"、" (2)" 等后缀。
+     * 在已有展示文件名集合中解析唯一的目标 `.pdf` 展示文件名（忽略大小写）：
+     * - 若传入 `reusableFileName`（如结果页“返回修改”时原草稿名）且候选名与之匹配，则直接复用该名字；
+     * - 若与其他已有文件重名，则自动递增追加 `" (1)"`、`" (2)"` 等后缀。
+     */
+    fun resolveDisplayFileName(
+        sanitizedStem: String,
+        existingFileNames: Set<String>,
+        reusableFileName: String? = null
+    ): String {
+        val existingLower = existingFileNames.mapTo(mutableSetOf()) { it.lowercase(Locale.ROOT) }
+        val reusableLower = reusableFileName?.lowercase(Locale.ROOT)
+
+        fun canUse(candidate: String): Boolean {
+            val lower = candidate.lowercase(Locale.ROOT)
+            return lower !in existingLower || (reusableLower != null && lower == reusableLower)
+        }
+
+        val primary = "$sanitizedStem.pdf"
+        if (canUse(primary)) {
+            return primary
+        }
+
+        var index = 1
+        while (true) {
+            val numbered = "$sanitizedStem ($index).pdf"
+            if (canUse(numbered)) {
+                return numbered
+            }
+            index++
+        }
+    }
+
+    /**
+     * 在指定扁平目录中解析目标输出 PDF 文件（主要用于 Android 8~9 公共 Download 目录保存）。
      */
     fun resolveOutputFile(
         directory: File,
@@ -59,26 +91,29 @@ object FilenameSanitizer {
             directory.mkdirs()
         }
 
+        val existingNames = directory.listFiles()
+            ?.filter { it.isFile }
+            ?.mapTo(mutableSetOf()) { it.name }
+            ?: emptySet()
+
         val overwriteCanonical = overwriteSessionFile?.let { runCatching { it.canonicalPath }.getOrNull() }
-
-        fun canUse(candidate: File): Boolean {
-            if (!candidate.exists()) return true
-            val candidateCanonical = runCatching { candidate.canonicalPath }.getOrNull()
-            return overwriteCanonical != null && candidateCanonical == overwriteCanonical
+        val primaryCandidate = File(directory, "$sanitizedStem.pdf")
+        val primaryCanonical = runCatching { primaryCandidate.canonicalPath }.getOrNull()
+        val reusableName = if (
+            overwriteSessionFile != null &&
+            overwriteCanonical != null &&
+            primaryCanonical == overwriteCanonical
+        ) {
+            overwriteSessionFile.name
+        } else {
+            null
         }
 
-        val primary = File(directory, "$sanitizedStem.pdf")
-        if (canUse(primary)) {
-            return primary
-        }
-
-        var index = 1
-        while (true) {
-            val numbered = File(directory, "$sanitizedStem ($index).pdf")
-            if (canUse(numbered)) {
-                return numbered
-            }
-            index++
-        }
+        val displayName = resolveDisplayFileName(
+            sanitizedStem = sanitizedStem,
+            existingFileNames = existingNames,
+            reusableFileName = reusableName
+        )
+        return File(directory, displayName)
     }
 }

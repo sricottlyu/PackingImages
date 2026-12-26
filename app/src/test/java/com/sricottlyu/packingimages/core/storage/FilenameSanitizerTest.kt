@@ -78,4 +78,37 @@ class FilenameSanitizerTest {
         )
         assertEquals(first, overwritten)
     }
+
+    @Test
+    fun resolvesUniqueDisplayFileNameCaseInsensitivelyAndReusesSessionName() {
+        val existing = setOf("高数作业.pdf", "Report.PDF", "Report (1).pdf")
+
+        // 非复用同名：忽略大小写冲突并递增序号
+        assertEquals(
+            "高数作业 (1).pdf",
+            FilenameSanitizer.resolveDisplayFileName(
+                sanitizedStem = "高数作业",
+                existingFileNames = existing,
+                reusableFileName = null
+            )
+        )
+        assertEquals(
+            "report (2).pdf",
+            FilenameSanitizer.resolveDisplayFileName(
+                sanitizedStem = "report",
+                existingFileNames = existing,
+                reusableFileName = null
+            )
+        )
+
+        // 当前会话复用同名（忽略大小写匹配）
+        assertEquals(
+            "Report.pdf",
+            FilenameSanitizer.resolveDisplayFileName(
+                sanitizedStem = "Report",
+                existingFileNames = existing,
+                reusableFileName = "report.PDF"
+            )
+        )
+    }
 }
